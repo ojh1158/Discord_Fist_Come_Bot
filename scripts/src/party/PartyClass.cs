@@ -33,12 +33,13 @@ public class PartyClass
             return "길드 채팅에서만 사용할 수 있습니다.";
         }
 
-        var findIndex = Entity.MemberOnly.FindIndex(m => m.USER_ID == UserId);
-        
+        // MemberOnly는 상위 MAX_COUNT_MEMBER명뿐이라 대기자를 찾을 수 없다. 전체 Members 기준으로 판정한다.
+        var findIndex = Entity.Members.FindIndex(m => m.USER_ID == UserId);
+
         IsAdmin = user.GuildPermissions is { Administrator: true };
-        IsWater = findIndex > partyEntity.MAX_COUNT_MEMBER;
-        IsPartyMember = findIndex != -1 && findIndex <= partyEntity.MAX_COUNT_MEMBER;
-        IsNone = !IsAdmin && !IsWater && findIndex == -1;
+        IsWater = findIndex >= partyEntity.MAX_COUNT_MEMBER;
+        IsPartyMember = findIndex != -1 && findIndex < partyEntity.MAX_COUNT_MEMBER;
+        IsNone = !IsAdmin && !IsOwner && UserId != Constant.MAKE_USER_ID && findIndex == -1;
         
         // 길드에서 최신 유저 정보를 가져와서 닉네임 확인 (Rest API 사용)
         try

@@ -1,4 +1,4 @@
-﻿using Discord;
+using Discord;
 using Discord.Rest;
 using Discord.WebSocket;
 using DiscordBot.scripts.db.Models;
@@ -120,7 +120,8 @@ public class TeamTool(DiscordServices services) : ISingleton
         var cb = new ComponentBuilder();
 
         cb.WithButton(Constant.TEAM_AGAIN_KEY, $"{Constant.TEAM_AGAIN_KEY}_{party.PARTY_KEY}_{inputCount}_{createCount}", ButtonStyle.Success);
-        cb.WithButton(Constant.TEAM_REMOVE_KEY, $"{Constant.TEAM_REMOVE_KEY}_{party.PARTY_KEY}", ButtonStyle.Danger);
+        // 만료 후 삭제 권한 확인을 위해 만든 사람 ID를 함께 기록한다
+        cb.WithButton(Constant.TEAM_REMOVE_KEY, $"{Constant.TEAM_REMOVE_KEY}_{party.PARTY_KEY}_{partyClass.UserId}", ButtonStyle.Danger);
                 
         await mg.ModifyAsync(m =>
         {

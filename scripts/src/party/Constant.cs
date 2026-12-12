@@ -8,6 +8,8 @@ public class Constant
     public const int MAX_HOUR = 168;
     
     public const int MAX_NAME_COUNT = 50;
+    // 대기열 상한 (임베드 4096자 초과 및 무제한 스팸 방지)
+    public const int MAX_WAIT_COUNT = 100;
     
     public const string VERSION = "2.3.4";
 
