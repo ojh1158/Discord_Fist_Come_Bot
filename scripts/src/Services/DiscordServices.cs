@@ -58,7 +58,7 @@ public class DiscordServices : ISingleton
         return Task.CompletedTask;
     }
 
-    public async Task UpdateMessage(SocketInteraction component, PartyEntity party, bool isAllMessage = false, string message = "", bool useDelay = true)
+    public async Task UpdateMessage(SocketInteraction component, PartyEntity party, bool isAllMessage = false, string message = "", bool useDelay = true, AllowedMentions? allowedMentions = null)
     {
         try
         {
@@ -69,7 +69,7 @@ public class DiscordServices : ISingleton
                 return;
             }
 
-            await scheduler.RequestAsync(party.PARTY_KEY, isAllMessage, message, immediate: !useDelay);
+            await scheduler.RequestAsync(party.PARTY_KEY, isAllMessage, message, immediate: !useDelay, allowedMentions: allowedMentions);
         }
         catch (Exception ex)
         {
@@ -150,14 +150,15 @@ public class DiscordServices : ISingleton
             if (!component.HasResponded)
             {
                 if (addComponent != null)
-                    await component.RespondAsync(message + exMessage, components: addComponent, ephemeral: true);
-                else await component.RespondAsync(message + exMessage, ephemeral: true);
+                    await component.RespondAsync(message + exMessage, components: addComponent, ephemeral: true, allowedMentions: MentionGuard.None);
+                else await component.RespondAsync(message + exMessage, ephemeral: true, allowedMentions: MentionGuard.None);
             }
             else
             {
                 await component.ModifyOriginalResponseAsync(m =>
                 {
                     m.Content = message + exMessage;
+                    m.AllowedMentions = MentionGuard.None;
                     if (addComponent != null) m.Components = addComponent;
                 });
             }
@@ -175,6 +176,7 @@ public class DiscordServices : ISingleton
             await component.ModifyOriginalResponseAsync(m =>
             {
                 m.Content = message + exMessage;
+                m.AllowedMentions = MentionGuard.None;
                 if (addComponent != null) m.Components = addComponent;
             });
         }
@@ -262,6 +264,10 @@ public class DiscordServices : ISingleton
         {
             description += $"\n\u200B";
         }
+
+        // 대기열이 길어도 임베드 설명 4096자 제한을 넘지 않게 안전하게 절단한다.
+        if (description.Length > 4000)
+            description = description[..3950] + "\n…(길어서 일부 생략됨)";
 
         var color = Color.Blue;
         if (party.MAX_COUNT_MEMBER == members.Count) color = Color.Green;
@@ -408,6 +414,10 @@ public class DiscordServices : ISingleton
 
     public void SendUserAlert(PartyEntity partyEntity, IUser user, string action)
     {
+        // 참가/나가기 반복으로 DM 알림을 도배하지 못하게 유저+파티당 5초 쿨다운
+        if (!CooldownGuard.TryAcquire($"alert:{partyEntity.PARTY_KEY}:{user.Id}", TimeSpan.FromSeconds(5), out _))
+            return;
+
         Task.Run(async () =>
         {
             var allList = new List<PartyMemberEntity>(partyEntity.Members);
@@ -429,13 +439,13 @@ public class DiscordServices : ISingleton
                             if (ownerSetting is { ALL_ALERT_FLAG: true, MY_PARTY_JOIN_USER_ALERT_FLAG: true })
                             {
                                 owner ??= await client.GetUserAsync(partyEntity.OWNER_KEY);
-                                _ = owner.SendMessageAsync($"<@{user.Id}>({dic[user.Id].USER_NICKNAME}) 님이 {partyEntity.DISPLAY_NAME} 에 참가하였습니다! {ToLinkChanner(partyEntity)}");
+                                _ = owner.SendMessageAsync($"<@{user.Id}>({dic[user.Id].USER_NICKNAME}) 님이 {partyEntity.DISPLAY_NAME} 에 참가하였습니다! {ToLinkChanner(partyEntity)}", allowedMentions: MentionGuard.None);
                             }
                             
                             if (partyEntity.Members.Count == partyEntity.MAX_COUNT_MEMBER && ownerSetting is { ALL_ALERT_FLAG: true, MY_PARTY_FULL_ALERT_FLAG: true })
                             {
                                 owner ??= await client.GetUserAsync(partyEntity.OWNER_KEY);
-                                _ = owner.SendMessageAsync($"{partyEntity.DISPLAY_NAME} 파티가 모였습니다! {ToLinkChanner(partyEntity)}");
+                                _ = owner.SendMessageAsync($"{partyEntity.DISPLAY_NAME} 파티가 모였습니다! {ToLinkChanner(partyEntity)}", allowedMentions: MentionGuard.None);
                             }
                         });
                     }
@@ -453,7 +463,7 @@ public class DiscordServices : ISingleton
                                     if (ownerSetting is { ALL_ALERT_FLAG: true, MY_PARTY_FULL_ALERT_FLAG: true })
                                     {
                                         var otherUser = await client.GetUserAsync(partyEntityMember.USER_ID);
-                                        _ = otherUser.SendMessageAsync($"**{partyEntity.DISPLAY_NAME}** 파티가 모였습니다! {ToLinkChanner(partyEntity)}");
+                                        _ = otherUser.SendMessageAsync($"**{partyEntity.DISPLAY_NAME}** 파티가 모였습니다! {ToLinkChanner(partyEntity)}", allowedMentions: MentionGuard.None);
                                     }
                                 });
                             }
@@ -473,7 +483,7 @@ public class DiscordServices : ISingleton
                                 if (await client.GetChannelAsync(partyEntity.CHANNEL_KEY) is SocketGuildChannel guildChannel)
                                 {
                                     var owner = await client.Rest.GetGuildUserAsync(guildChannel.Guild.Id, partyEntity.OWNER_KEY);
-                                    _ = owner?.SendMessageAsync($"<@{user.Id}>({(user is SocketGuildUser guildUser ? $"{guildUser.DisplayName}" : $"{user.Username}")}) 님이 {partyEntity.DISPLAY_NAME} 파티에서 나갔습니다. {ToLinkChanner(partyEntity)}");
+                                    _ = owner?.SendMessageAsync($"<@{user.Id}>({(user is SocketGuildUser guildUser ? $"{guildUser.DisplayName}" : $"{user.Username}")}) 님이 {partyEntity.DISPLAY_NAME} 파티에서 나갔습니다. {ToLinkChanner(partyEntity)}", allowedMentions: MentionGuard.None);
                                 }
                             }
                         });
@@ -494,7 +504,7 @@ public class DiscordServices : ISingleton
                                 if (userSetting is { ALL_ALERT_FLAG: true, JOIN_PARTY_TO_WAIT_FLAG: true })
                                 {
                                     var otherUser = await client.GetUserAsync(partyMemberEntity.USER_ID);
-                                    _ = otherUser.SendMessageAsync($"**{partyEntity.DISPLAY_NAME}** 파티가 모였습니다! {ToLinkChanner(partyEntity)}");
+                                    _ = otherUser.SendMessageAsync($"**{partyEntity.DISPLAY_NAME}** 파티가 모였습니다! {ToLinkChanner(partyEntity)}", allowedMentions: MentionGuard.None);
                                 }
                             });
                         }
@@ -508,7 +518,7 @@ public class DiscordServices : ISingleton
                             
                         if (userSetting is { ALL_ALERT_FLAG: true, JOIN_PARTY_TO_WAIT_FLAG: true })
                         {
-                            _ = user.SendMessageAsync($"**{partyEntity.DISPLAY_NAME}** 파티에 빈자리가 생겨 참가되었습니다! {ToLinkChanner(partyEntity)}");
+                            _ = user.SendMessageAsync($"**{partyEntity.DISPLAY_NAME}** 파티에 빈자리가 생겨 참가되었습니다! {ToLinkChanner(partyEntity)}", allowedMentions: MentionGuard.None);
                         }
                     });
                     break;
