@@ -9,8 +9,8 @@ namespace DiscordBot.scripts.src.util;
 /// 파티 임베드를 만든다. 참가자/대기열이 길면 설명을 여러 임베드로 나눠
 /// 전원이 표시되게 한다. Discord 제한: 임베드당 설명 4096자,
 /// 메시지 전체 임베드 텍스트 합계 6000자, 임베드 최대 10개.
-/// 풀 포맷(멘션+닉네임)으로 합계가 넘칠 것으로 예상되면
-/// 간결 포맷(멘션 위주)으로 자동 전환한다.
+/// 합계가 넘칠 것으로 예상되면 단계별로 포맷을 축약하되,
+/// 어떤 단계에서도 멤버 한 명당 한 줄(줄바꿈)은 유지한다.
 /// </summary>
 public static class PartyEmbedBuilder
 {
@@ -57,16 +57,36 @@ public static class PartyEmbedBuilder
     /// 임베드 설명들을 만든다. 각 설명은 MaxDescriptionLength 이하,
     /// 합계는 설명 예산 이하를 목표로 하며, 멤버 전원이 포함된다.
     /// </summary>
+    // 포맷 단계. 단계가 올라갈수록 축약되지만 줄바꿈은 항상 유지한다.
+    private enum FormatLevel
+    {
+        Full,          // 참가자 **<@id> (닉네임)**, 대기열 순번: n | 닉네임: <@id> (닉네임)
+        Medium,        // 참가자 <@id> (닉네임), 대기열 n. <@id> (닉네임)
+        Compact,       // 참가자 <@id> (닉네임), 대기열 n. 닉네임 (멘션 생략)
+        CompactTruncated, // Compact + 닉네임 축약(말줄임)
+        MentionOnly,   // 최후: 멘션 단독, 한 명당 한 줄
+    }
+
     public static IReadOnlyList<string> BuildDescriptions(PartyEntity party)
     {
-        // 풀 포맷을 먼저 시도하고, 예산을 넘으면 간결 포맷으로 전환한다.
         var budget = DescriptionBudget(party);
-        var full = BuildLines(party, compact: false);
-        if (TotalLength(full) <= budget)
-            return Chunk(full);
 
-        var compact = BuildLines(party, compact: true);
-        return Chunk(compact);
+        foreach (var level in new[] { FormatLevel.Full, FormatLevel.Medium, FormatLevel.Compact })
+        {
+            var lines = BuildLines(party, level, nickLimit: int.MaxValue);
+            if (TotalLength(lines) <= budget)
+                return Chunk(lines);
+        }
+
+        // 닉네임을 필요한 만큼만 축약해 예산 안에 맞춘다.
+        foreach (var nickLimit in new[] { 16, 12, 10, 8, 6, 4, 2, 1 })
+        {
+            var lines = BuildLines(party, FormatLevel.CompactTruncated, nickLimit);
+            if (TotalLength(lines) <= budget)
+                return Chunk(lines);
+        }
+
+        return Chunk(BuildLines(party, FormatLevel.MentionOnly, nickLimit: 0));
     }
 
     private static int DescriptionBudget(PartyEntity party)
@@ -88,7 +108,15 @@ public static class PartyEmbedBuilder
         return color;
     }
 
-    private static List<string> BuildLines(PartyEntity party, bool compact)
+    private static string Nick(string? nickname, int nickLimit)
+    {
+        var nick = nickname ?? "";
+        if (nick.Length <= nickLimit)
+            return nick;
+        return nickLimit <= 1 ? "…" : nick[..(nickLimit - 1)] + "…";
+    }
+
+    private static List<string> BuildLines(PartyEntity party, FormatLevel level, int nickLimit)
     {
         var members = party.Members.Count <= party.MAX_COUNT_MEMBER
             ? party.Members
@@ -116,50 +144,39 @@ public static class PartyEmbedBuilder
         {
             lines.Add("없음");
         }
-        else if (!compact)
-        {
-            foreach (var member in members)
-                lines.Add($"**<@{member.USER_ID}> ({member.USER_NICKNAME})**");
-        }
         else
         {
-            // 간결 포맷: 멘션만 한 줄에 여러 명씩 packed 해 합계 제한 안에 전원을 넣는다.
-            lines.AddRange(PackMentions(members.Select(m => $"<@{m.USER_ID}>")));
+            // 어떤 단계에서도 참가자 한 명당 한 줄을 유지한다.
+            foreach (var member in members)
+            {
+                lines.Add(level switch
+                {
+                    FormatLevel.Full => $"**<@{member.USER_ID}> ({member.USER_NICKNAME})**",
+                    FormatLevel.MentionOnly => $"<@{member.USER_ID}>",
+                    _ => $"<@{member.USER_ID}> ({Nick(member.USER_NICKNAME, nickLimit)})",
+                });
+            }
         }
 
         if (waiters.Count > 0)
         {
             lines.Add("====================");
             lines.Add($"**대기열: {waiters.Count}**");
-            if (!compact)
+            for (var i = 0; i < waiters.Count; i++)
             {
-                for (var i = 0; i < waiters.Count; i++)
-                    lines.Add($"순번: {i + 1} | 닉네임: <@{waiters[i].USER_ID}> ({waiters[i].USER_NICKNAME})");
-            }
-            else
-            {
-                lines.AddRange(PackMentions(waiters.Select((m, i) => $"{i + 1}.<@{m.USER_ID}>")));
+                var waiter = waiters[i];
+                lines.Add(level switch
+                {
+                    FormatLevel.Full => $"순번: {i + 1} | 닉네임: <@{waiter.USER_ID}> ({waiter.USER_NICKNAME})",
+                    FormatLevel.Medium => $"{i + 1}. <@{waiter.USER_ID}> ({waiter.USER_NICKNAME})",
+                    FormatLevel.MentionOnly => $"{i + 1}. <@{waiter.USER_ID}>",
+                    // Compact 계열: 대기열만 멘션을 생략하고 닉네임 한 줄로 표시한다.
+                    _ => $"{i + 1}. {Nick(waiter.USER_NICKNAME, nickLimit)}",
+                });
             }
         }
 
         return lines;
-    }
-
-    private static IEnumerable<string> PackMentions(IEnumerable<string> mentions)
-    {
-        var sb = new StringBuilder();
-        foreach (var mention in mentions)
-        {
-            if (sb.Length > 0 && sb.Length + 1 + mention.Length > 200)
-            {
-                yield return sb.ToString();
-                sb.Clear();
-            }
-            if (sb.Length > 0) sb.Append(' ');
-            sb.Append(mention);
-        }
-        if (sb.Length > 0)
-            yield return sb.ToString();
     }
 
     private static int TotalLength(List<string> lines)
