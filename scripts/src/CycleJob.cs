@@ -2,6 +2,7 @@ using Discord;
 using DiscordBot.scripts.db.Models;
 using DiscordBot.scripts.db.Services;
 using DiscordBot.scripts.src.Services;
+using DiscordBot.scripts.src.util;
 using Quartz;
 using Serilog;
 
@@ -61,7 +62,7 @@ public class CycleJob(PartyService partyService, DiscordServices discordServices
                 {
                     var user = await discordServices.client.Rest.GetUserAsync(entity.USER_ID);
                     
-                    _ = user.SendMessageAsync($"**{entity.DISPLAY_NAME}** 파티 시작 5분 전입니다! {discordServices.ToLinkChanner(entity.CHANNEL_KEY)}");
+                    _ = user.SendMessageAsync($"**{entity.DISPLAY_NAME}** 파티 시작 5분 전입니다! {discordServices.ToLinkChanner(entity.CHANNEL_KEY)}", allowedMentions: MentionGuard.None);
                 }
                 catch (Exception e)
                 {

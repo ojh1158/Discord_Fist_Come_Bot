@@ -40,7 +40,16 @@ public class PartyService(DatabaseController databaseController, UserRepository 
             var nowParty = await partyRepository.GetPartyEntity(partyKey, conn, trans);
 
             if (nowParty == null) return ActionType.PartyNull;
-            
+
+            // 버튼 숨김에 의존하지 않고 서비스 층에서 마감/만료 파티 참가를 차단한다.
+            if (nowParty.IS_CLOSED || nowParty.IS_EXPIRED) return ActionType.Closed;
+
+            if (nowParty.Members.Count >= nowParty.MAX_COUNT_MEMBER + Constant.MAX_WAIT_COUNT
+                && !nowParty.Members.Exists(m => m.USER_ID == userId))
+            {
+                return ActionType.WaitFull;
+            }
+
             if (nowParty.Members.Exists(m => m.USER_ID == userId)
                 || nowParty.WaitMembers.Exists(m => m.USER_ID == userId))
             {

@@ -8,7 +8,7 @@
     "TestToken": "test token"
   },
   "Database": {
-    "ConnectionString": "Server=localhost;Database=discord_bot;User=root;Password=your_password;",
+    "ConnectionString": "Server=localhost;Database=discord_bot;User=discord_bot_app;Password=your_password;",
     "TestConnectionString": ""
   },
   "Debug": {
