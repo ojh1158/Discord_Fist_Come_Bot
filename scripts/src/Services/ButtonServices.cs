@@ -101,6 +101,15 @@ public class ButtonServices : BaseServices
                 }
                 else
                 {
+                    // 만료 파티는 조회가 null이라 파티 권한을 확인할 수 없다.
+                    // 팀을 만든 사람(버튼 customId에 기록) 또는 관리자만 삭제할 수 있게 한다.
+                    var creatorId = parts.Length > 2 && ulong.TryParse(parts[2], out var parsedCreator) ? parsedCreator : 0;
+                    var isAdmin = component.User is SocketGuildUser guildUser && guildUser.GuildPermissions.Administrator;
+                    if (component.User.Id != creatorId && !isAdmin && component.User.Id != Constant.MAKE_USER_ID)
+                    {
+                        await Services.RespondMessageWithExpire(component, time: 10, message: "권한이 없어 팀 메시지를 삭제할 수 없습니다.");
+                        return;
+                    }
                     try
                     {
                         await component.Message.DeleteAsync();
@@ -125,6 +134,7 @@ public class ButtonServices : BaseServices
         }
 
         var isAllMessage = false;
+        AllowedMentions? allMessageMentions = null;
         var message = "알 수 없는 오류가 나타났습니다.";
         var isAddSettingButton = false;
 
@@ -261,6 +271,16 @@ public class ButtonServices : BaseServices
                     return;
                 }
     
+                if (!CooldownGuard.TryAcquire($"ping:{partyKey}", TimeSpan.FromSeconds(30), out var pingRemaining))
+                {
+                    await component.ModifyOriginalResponseAsync(msg =>
+                    {
+                        msg.Content = $"❌ 호출은 {Math.Ceiling(pingRemaining.TotalSeconds)}초 후에 다시 할 수 있습니다.";
+                    });
+                    await Services.RespondMessageWithExpire(component);
+                    return;
+                }
+
                 await component.ModifyOriginalResponseAsync(msg =>
                 {
                     msg.Content = "✅ 파티원을 호출했습니다.";
@@ -285,6 +305,9 @@ public class ButtonServices : BaseServices
     
                 isAllMessage = true;
                 message = sb.ToString();
+                // 의도된 파티원 멘션만 허용 (@everyone/역할 멘션은 차단)
+                allMessageMentions = MentionGuard.ForUsers(
+                    party.Members[..Math.Min(party.Members.Count, party.MAX_COUNT_MEMBER)].Select(m => m.USER_ID));
                 break;
             case Constant.EXPIRE_KEY:
                 
@@ -307,10 +330,12 @@ public class ButtonServices : BaseServices
                 {
                     msg.Content = $"⚠️ **{party.DISPLAY_NAME}** 파티를 영구적으로 만료시키시겠습니까?\n만료된 파티는 복구할 수 없습니다.";
                     msg.Components = confirmComponent;
+                    msg.AllowedMentions = MentionGuard.None;
                 });
                 _ = Services.RespondMessageWithExpire(component, time: 30);
                 return;
             case Constant.PARTY_KEY:
+                if (!await RequireOwnerOrAdminAsync(component, partyClass)) return;
                 var renameModal = new ModalBuilder()
                     .WithTitle("파티 설정 변경")
                     .WithCustomId($"{Constant.SETTING_MODEL_KEY}_{partyKey}")
@@ -331,6 +356,7 @@ public class ButtonServices : BaseServices
                 await component.RespondWithModalAsync(renameModal);
                 return;
             case Constant.JOIN_AUTO_KEY:
+                if (!await RequireOwnerOrAdminAsync(component, partyClass)) return;
                 
                 var selectMenuBuilder = new SelectMenuBuilder()
                     .WithCustomId($"{Constant.JOIN_AUTO_KEY}_{partyKey}")
@@ -350,6 +376,7 @@ public class ButtonServices : BaseServices
                 });
                 return;
             case Constant.KICK_KEY:
+                if (!await RequireOwnerOrAdminAsync(component, partyClass)) return;
                 componentBuilder = new ComponentBuilder();
                 var members = partyEntity!.Members.ToList();
     
@@ -391,6 +418,11 @@ public class ButtonServices : BaseServices
                 });
                 return;
             case Constant.TEAM_KEY:
+                if (partyClass.IsNone)
+                {
+                    await component.RespondAsync("❌ 파티원만 팀을 만들 수 있습니다.", ephemeral: true, allowedMentions: MentionGuard.None);
+                    return;
+                }
                 if (party.Members.Count <= 0)
                 {
                     await component.UpdateAsync(m =>
@@ -422,9 +454,15 @@ public class ButtonServices : BaseServices
             case Constant.TEAM_AGAIN_KEY:
                 if (partyClass.IsNone || partyClass.IsWater)
                 {
-                    await component.FollowupAsync("권한이 없어 팀을 새로 돌릴 수 없었습니다.", ephemeral: true);
+                    await component.FollowupAsync("권한이 없어 팀을 새로 돌릴 수 없었습니다.", ephemeral: true, allowedMentions: MentionGuard.None);
+                    return;
                 }
-                
+                if (!CooldownGuard.TryAcquire($"team-again:{partyKey}", TimeSpan.FromSeconds(10), out var teamRemaining))
+                {
+                    await component.FollowupAsync($"팀 다시 만들기는 {Math.Ceiling(teamRemaining.TotalSeconds)}초 후에 다시 할 수 있습니다.", ephemeral: true, allowedMentions: MentionGuard.None);
+                    return;
+                }
+
                 var teamMessage = await component.ModifyOriginalResponseAsync(m =>
                 {
                     m.Content = "팀 새로 만들기 중입니다...";
@@ -438,14 +476,33 @@ public class ButtonServices : BaseServices
             case Constant.TEAM_REMOVE_KEY:
                 if (partyClass.IsNone || partyClass.IsWater)
                 {
-                    await component.FollowupAsync("권한이 없어 팀을 삭제할 수 없습니다.", ephemeral: true);
+                    await component.FollowupAsync("권한이 없어 팀을 삭제할 수 없습니다.", ephemeral: true, allowedMentions: MentionGuard.None);
+                    return;
                 }
-                
+
                 await component.DeleteOriginalResponseAsync();
                 return;
             case Constant.PULLING_UP_KEY:
+                if (partyClass is { IsOwner: false, IsAdmin: false, IsPartyMember: false })
+                {
+                    await component.ModifyOriginalResponseAsync(msg =>
+                    {
+                        msg.Content = "❌ 파티원, 파티장, 관리자만 끌어올릴 수 있습니다.";
+                    });
+                    await Services.RespondMessageWithExpire(component);
+                    return;
+                }
+                if (!CooldownGuard.TryAcquire($"pull-up:{partyKey}", TimeSpan.FromSeconds(60), out var pullRemaining))
+                {
+                    await component.ModifyOriginalResponseAsync(msg =>
+                    {
+                        msg.Content = $"❌ 끌어올리기는 {Math.Ceiling(pullRemaining.TotalSeconds)}초 후에 다시 할 수 있습니다.";
+                    });
+                    await Services.RespondMessageWithExpire(component);
+                    return;
+                }
                 var channel = component.Channel;
-                var sendMessageAsync = await channel.SendMessageAsync("초기화 중입니다...");
+                var sendMessageAsync = await channel.SendMessageAsync("초기화 중입니다...", allowedMentions: MentionGuard.None);
                 
                 if (!await partyService.ChangeMessageId(party.MESSAGE_KEY, sendMessageAsync.Id))
                 {
@@ -459,12 +516,12 @@ public class ButtonServices : BaseServices
 
                 party.MESSAGE_KEY = sendMessageAsync.Id;
 
-                var updatedEmbed = await Services.UpdatedEmbed(party);
+                var updatedEmbeds = await Services.UpdatedEmbeds(party);
                 var updatedComponent = Services.UpdatedComponent(party);
-                
+
                 await sendMessageAsync.ModifyAsync(m =>
                 {
-                    m.Embed = updatedEmbed;
+                    m.Embeds = updatedEmbeds;
                     m.Components = updatedComponent;
                     m.Content = "";
                 });
@@ -472,6 +529,7 @@ public class ButtonServices : BaseServices
                 // await component.DeleteOriginalResponseAsync();
                 return;
             case Constant.YES_BUTTON_KEY:
+                if (!await RequireOwnerOrAdminAsync(component, partyClass)) return;
                 if (await Services.ExpirePartyAsync(party, component.Channel))
                 {
                     await component.ModifyOriginalResponseAsync(msg =>
@@ -502,9 +560,11 @@ public class ButtonServices : BaseServices
                 _ = Services.RespondMessageWithExpire(component);
                 return;
             case Constant.TIME_SETTING_KEY:
+                if (!await RequireOwnerOrAdminAsync(component, partyClass)) return;
                 await component.RespondWithModalAsync(BuildTimeModal(partyKey, party));
                 return;
             case Constant.TIME_RETRY_KEY:
+                if (!await RequireOwnerOrAdminAsync(component, partyClass)) return;
                 // 시간 입력 오류 메시지에서 다시 시도: 오류 메시지를 지우고 시간 모달을 다시 연다
                 await component.RespondWithModalAsync(BuildTimeModal(partyKey, party));
                 await component.DeleteOriginalResponseAsync();
@@ -514,6 +574,7 @@ public class ButtonServices : BaseServices
                 await component.DeleteOriginalResponseAsync();
                 return;
                 case Constant.MOVE_OWNER_KEY:
+                if (!await RequireOwnerOrAdminAsync(component, partyClass)) return;
                 selectMenuBuilder = new SelectMenuBuilder()
                     .WithCustomId($"{Constant.MOVE_OWNER_KEY}_{partyKey}")
                     .WithPlaceholder("파티를 위임할 유저를 선택하세요")
@@ -540,7 +601,7 @@ public class ButtonServices : BaseServices
 
         if (party != null)
         {
-            await Services.UpdateMessage(component, party, isAllMessage, message);
+            await Services.UpdateMessage(component, party, isAllMessage, message, allowedMentions: allMessageMentions);
             await Services.RespondMessageWithExpire(component, isAddSettingButton ? 20 : 10, message: message, addComponent: isAddSettingButton ? Services.GetSettingComponent() : null);
         }
     }
@@ -552,7 +613,9 @@ public class ButtonServices : BaseServices
         if (action == Constant.CREATE_OPEN_KEY)
         {
             // "파티열기": 시간 없이 그대로 공개한다
-            if (!slashCommandServices.TakePending(pendingId, out var createPending) || createPending is null)
+            if (!slashCommandServices.PeekPending(pendingId, out var createPending) || createPending is null
+                || createPending.OwnerId != component.User.Id
+                || !slashCommandServices.TakePending(pendingId, out createPending) || createPending is null)
             {
                 await component.ModifyOriginalResponseAsync(m =>
                 {
@@ -606,7 +669,7 @@ public class ButtonServices : BaseServices
                 {
                     openNotice.AppendLine($"<@{member.USER_ID}> {member.USER_NICKNAME}님이 {ActionType.Join.Comment()}");
                 }
-                await component.Channel.SendMessageAsync(openNotice.ToString());
+                await component.Channel.SendMessageAsync(openNotice.ToString(), allowedMentions: MentionGuard.ForUsers(openParty.Members.Select(m => m.USER_ID)));
             }
 
             var openDone = "파티를 생성하였습니다! (시간 미지정)";
@@ -625,7 +688,8 @@ public class ButtonServices : BaseServices
         if (action == Constant.CREATE_RETRY_KEY)
         {
             // "다시 입력": 이전 입력을 되돌린 생성 모달을 다시 연다
-            if (!slashCommandServices.PeekPending(pendingId, out var retryPending) || retryPending is null)
+            if (!slashCommandServices.PeekPending(pendingId, out var retryPending) || retryPending is null
+                || retryPending.OwnerId != component.User.Id)
             {
                 await component.RespondAsync("생성 정보가 만료되었습니다. /파티 명령어로 다시 생성해주세요.", ephemeral: true);
                 return;
@@ -641,7 +705,9 @@ public class ButtonServices : BaseServices
         }
 
         // "파티취소": 준비 중이던 파티를 만료하고 대기 메시지를 정리한다
-        if (!slashCommandServices.TakePending(pendingId, out var cancelPending) || cancelPending is null)
+        if (!slashCommandServices.PeekPending(pendingId, out var cancelPending) || cancelPending is null
+            || cancelPending.OwnerId != component.User.Id
+            || !slashCommandServices.TakePending(pendingId, out cancelPending) || cancelPending is null)
         {
             await component.ModifyOriginalResponseAsync(m =>
             {

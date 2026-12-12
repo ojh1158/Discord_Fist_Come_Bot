@@ -94,6 +94,22 @@ ORDER BY SEQ
         return party;
     }
 
+    /// <summary>
+    /// 파티의 만료 여부만 조회합니다. 파티 자체가 없으면 null을 반환합니다.
+    /// GetPartyEntity는 만료 파티를 null로 돌려주므로, "없는 파티"와 "만료된 파티"를 구분할 때 사용합니다.
+    /// </summary>
+    public async Task<bool?> IsExpiredParty(string partyKey, MySqlConnection connection, MySqlTransaction? transaction = null)
+    {
+        return await connection.QuerySingleOrDefaultAsync<bool?>(
+            @"
+SELECT IS_EXPIRED
+FROM PARTY
+WHERE PARTY_KEY = @partyKey
+",
+            new { partyKey },
+            transaction: transaction);
+    }
+
     public async Task<ActionType> AddUser(string id, ulong userId, string userNickname, MySqlConnection connection, MySqlTransaction transaction)
     {
         var sql = @"

@@ -1,3 +1,4 @@
+using Discord;
 using Discord.WebSocket;
 using DiscordBot.scripts.src.party;
 
@@ -8,6 +9,31 @@ public class BaseServices(DiscordServices services) : ISingleton
     protected DiscordServices Services = services;
     
     private string warkText = "작업 중...";
+
+    // 버튼/메뉴/모달을 숨기는 것은 보안이 아니므로, 관리자 기능은 핸들러에서 항상 재검증한다.
+    protected async Task<bool> RequireOwnerOrAdminAsync(SocketInteraction component, PartyClass partyClass,
+        string message = "❌ 파티장 또는 관리자만 사용할 수 있습니다.")
+    {
+        if (partyClass.IsOwner || partyClass.IsAdmin)
+            return true;
+
+        if (!component.HasResponded)
+        {
+            // 모달을 여는 버튼처럼 아직 응답 전인 경우
+            await component.RespondAsync(message, ephemeral: true, allowedMentions: AllowedMentions.None);
+        }
+        else
+        {
+            await component.ModifyOriginalResponseAsync(m =>
+            {
+                m.Content = message;
+                m.Components = null;
+                m.AllowedMentions = AllowedMentions.None;
+            });
+            await Services.RespondMessageWithExpire(component);
+        }
+        return false;
+    }
 
     protected async Task InitCommands(SocketInteraction component, string action)
     {

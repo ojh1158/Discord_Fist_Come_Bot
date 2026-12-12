@@ -70,7 +70,8 @@ public class ModalServices : BaseServices
     // /파티(시간설정) 모달 제출: 백그라운드 생성 결과를 기다렸다가 시작·만료 시간을 합친다
     private async Task CreatePartyModalAsync(SocketModal modal, string[] parts)
     {
-        if (parts.Length < 2 || !slashCommandServices.PeekPending(parts[1], out var pending) || pending is null)
+        if (parts.Length < 2 || !slashCommandServices.PeekPending(parts[1], out var pending) || pending is null
+            || pending.OwnerId != modal.User.Id)
         {
             await modal.ModifyOriginalResponseAsync(m => m.Content = "생성 정보가 만료되었습니다. /파티 명령어로 다시 생성해주세요.");
             _ = Services.RespondMessageWithExpire(modal);
@@ -178,7 +179,7 @@ public class ModalServices : BaseServices
             {
                 stringBuilder.AppendLine($"<@{member.USER_ID}> {member.USER_NICKNAME}님이 {DiscordBot.scripts.src.party.ActionType.Join.Comment()}");
             }
-            await modal.Channel.SendMessageAsync(stringBuilder.ToString());
+            await modal.Channel.SendMessageAsync(stringBuilder.ToString(), allowedMentions: MentionGuard.ForUsers(party.Members.Select(m => m.USER_ID)));
         }
 
         var done = "파티를 생성하였습니다!";
@@ -345,7 +346,13 @@ public class ModalServices : BaseServices
         var partyEntity = await partyService.GetPartyEntityAsync(partyKey);
 
         var partyClass = new PartyClass();
-        await partyClass.Init(partyEntity, modal, Services.client);
+        var initError = await partyClass.Init(partyEntity, modal, Services.client);
+        if (initError is not "")
+        {
+            await modal.ModifyOriginalResponseAsync(m => m.Content = initError);
+            _ = Services.RespondMessageWithExpire(modal);
+            return;
+        }
         var party = partyClass.Entity;
 
         var message = "";
@@ -354,6 +361,8 @@ public class ModalServices : BaseServices
         switch (action)
         {
             case Constant.SETTING_MODEL_KEY:
+                // 이름 변경·인원 변경 모두 파티장/관리자만 (기존에는 인원 변경만 검사했다)
+                if (!await RequireOwnerOrAdminAsync(modal, partyClass)) return;
                 var renameOk = true;
                 var resizeOk = true;
                 
@@ -418,6 +427,7 @@ public class ModalServices : BaseServices
                 _ = Services.RespondMessageWithExpire(modal); 
                 break;
             case Constant.DATE_MODAL_KEY:
+                if (!await RequireOwnerOrAdminAsync(modal, partyClass)) return;
                 var kind = parts.Length > 2 ? parts[2] : "";
                 if (kind == Constant.DATE_MODAL_BOTH)
                 {
@@ -488,6 +498,18 @@ public class ModalServices : BaseServices
                 _ = Services.RespondMessageWithExpire(modal);
                 break;
             case Constant.TEAM_KEY:
+                if (partyClass.IsNone)
+                {
+                    await modal.ModifyOriginalResponseAsync(m => m.Content = "❌ 파티원만 팀을 만들 수 있습니다.");
+                    _ = Services.RespondMessageWithExpire(modal);
+                    return;
+                }
+                if (!CooldownGuard.TryAcquire($"team-create:{partyKey}", TimeSpan.FromSeconds(10), out var teamCreateRemaining))
+                {
+                    await modal.ModifyOriginalResponseAsync(m => m.Content = $"팀 만들기는 {Math.Ceiling(teamCreateRemaining.TotalSeconds)}초 후에 다시 할 수 있습니다.");
+                    _ = Services.RespondMessageWithExpire(modal);
+                    return;
+                }
                 countInput = modal.Data.Components.FirstOrDefault(c => c.CustomId == "count");
 
                 if (countInput == null || !int.TryParse(countInput.Value, out teamCount))
@@ -507,7 +529,7 @@ public class ModalServices : BaseServices
                     return;
                 }
                 
-                var mg = await modal.Channel.SendMessageAsync("초기화 중...");
+                var mg = await modal.Channel.SendMessageAsync("초기화 중...", allowedMentions: MentionGuard.None);
                 await teamTool.Random(partyClass, party, mg, countInput.Value);
                 if (modal.HasResponded)
                 {

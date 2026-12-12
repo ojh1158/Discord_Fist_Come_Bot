@@ -1,4 +1,4 @@
-﻿using System.Collections;
+using System.Collections;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text;
@@ -34,6 +34,7 @@ public class PartyQueueServices(
                     m.Content = $"{Emoji.Processing} 순차 처리 대기중입니다... 앞에 {state.WaitingCount - 1}명 있음";
                     m.Components = null;
                     m.Embeds = null;
+                    m.AllowedMentions = MentionGuard.None;
                 });
             }
         });
@@ -105,6 +106,7 @@ public class PartyQueueServices(
                     m.Content = resultType.Comment();
                     m.Components = null;
                     m.Embeds = null;
+                    m.AllowedMentions = MentionGuard.None;
                 });
                 _ = discordServices.RespondMessageWithExpire(socketInteraction);
             }
@@ -141,6 +143,7 @@ public class PartyQueueServices(
                 m.Content = $"{Emoji.Processing} 순차 처리 대기중입니다... 앞에 {state.WaitingCount}명 있음";
                 m.Components = null;
                 m.Embeds = null;
+                m.AllowedMentions = MentionGuard.None;
             });
         }
         
@@ -182,6 +185,7 @@ public class PartyQueueServices(
                 m.Content = GetUserQueueStatus(dicName, dicType);
                 m.Components = null;
                 m.Embeds = null;
+                m.AllowedMentions = MentionGuard.None;
             });
 
             if (exit) break;

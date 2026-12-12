@@ -1,7 +1,5 @@
 using System.Collections.Concurrent;
 using System.Text;
-using Camille.Enums;
-using Camille.RiotGames;
 using Discord;
 using Discord.Interactions;
 using Discord.Rest;
@@ -83,7 +81,8 @@ public class SlashCommandServices : BaseServices
                 .WithDescription($"파티를 생성합니다. 허용 인원은 {Constant.MIN_COUNT}-{Constant.MAX_COUNT} 입니다.")
                 .AddOption("이름", ApplicationCommandOptionType.String, "파티 이름", isRequired: true, minLength: 1,
                     maxLength: Constant.MAX_NAME_COUNT)
-                .AddOption("인원", ApplicationCommandOptionType.Integer, "파티 인원", isRequired: true)
+                .AddOption("인원", ApplicationCommandOptionType.Integer, "파티 인원", isRequired: true,
+                    minValue: Constant.MIN_COUNT, maxValue: Constant.MAX_COUNT)
                 .AddOption(
                     name: "내정자목록",
                     type: ApplicationCommandOptionType.String,
@@ -184,6 +183,12 @@ public class SlashCommandServices : BaseServices
         if (command.Channel is not SocketGuildChannel guildChannel)
         {
             await command.RespondAsync("서버에서만 사용 가능합니다.", ephemeral: true);
+            return;
+        }
+
+        if (!CooldownGuard.TryAcquire($"party-create:{command.User.Id}", TimeSpan.FromSeconds(10), out var createRemaining))
+        {
+            await command.RespondAsync($"파티 생성은 {Math.Ceiling(createRemaining.TotalSeconds)}초 후에 다시 할 수 있습니다.", ephemeral: true, allowedMentions: MentionGuard.None);
             return;
         }
 
@@ -294,7 +299,7 @@ public class SlashCommandServices : BaseServices
         {
             var channel = guild.GetTextChannel(pending.ChannelId);
             if (channel is not null)
-                await channel.SendMessageAsync("🚫 이 채널을 검증할 수 없거나 제한되었습니다.");
+                await channel.SendMessageAsync("🚫 이 채널을 검증할 수 없거나 제한되었습니다.", allowedMentions: MentionGuard.None);
             return null;
         }
 
@@ -304,7 +309,7 @@ public class SlashCommandServices : BaseServices
 
         // 모달 제출 전에는 파티를 공개하지 않는다. 예전 시작시간설정 멘트 + 5분 타임아웃을 그대로 사용한다.
         // 5분 안에 모달 제출로 내용이 바뀌면 자동 삭제/만료가 취소되고, 미제출이면 메시지 삭제 + DB 만료된다.
-        var msg = await targetChannel.SendMessageAsync($"{Services.ToDiscordUserMention(pending.OwnerId)}님이 {pending.Name} 파티 설정을 하고 있습니다! 잠시만 기다려 주세요...");
+        var msg = await targetChannel.SendMessageAsync($"{Services.ToDiscordUserMention(pending.OwnerId)}님이 {pending.Name} 파티 설정을 하고 있습니다! 잠시만 기다려 주세요...", allowedMentions: MentionGuard.ForUser(pending.OwnerId));
         Services.MessageWithExpire(msg, 300, () => { _ = _partyService.ExpirePartyAsync(msg.Id); });
 
         var appointeeUserIds = await ResolveAppointeesAsync(
@@ -327,7 +332,7 @@ public class SlashCommandServices : BaseServices
         if (!await _partyService.CreatePartyAsync(party))
         {
             try { await msg.DeleteAsync(); } catch { }
-            await targetChannel.SendMessageAsync("파티 생성에 실패하였습니다.");
+            await targetChannel.SendMessageAsync("파티 생성에 실패하였습니다.", allowedMentions: MentionGuard.None);
             return null;
         }
 

@@ -3,6 +3,7 @@ using Discord.WebSocket;
 using DiscordBot.scripts.db.Models;
 using DiscordBot.scripts.db.Services;
 using DiscordBot.scripts.src.party;
+using DiscordBot.scripts.src.util;
 using Serilog;
 using ActionType = DiscordBot.scripts.src.party.ActionType;
 
@@ -86,6 +87,11 @@ public class MenuServices : BaseServices
 
         var partyClass = new PartyClass();
         await partyClass.Init(partyEntity, component, Services.client);
+
+        // 인원추가/강퇴/방장위임은 관리자 기능이라 메뉴를 숨긴 것과 별개로 재검증한다.
+        if (action is Constant.JOIN_AUTO_KEY or Constant.KICK_KEY or Constant.MOVE_OWNER_KEY
+            && !await RequireOwnerOrAdminAsync(component, partyClass))
+            return;
 
         // 선택된 값들 가져오기 (SelectMenu는 여러 값 선택 가능)
         var selectedValues = component.Data.Values; // string[] 배열
@@ -195,7 +201,7 @@ public class MenuServices : BaseServices
                     if (IsFullAlart)
                         Services.SendUserAlert(partyEntity, component.User, Constant.JOIN_AUTO_KEY);
                     await component.DeleteOriginalResponseAsync();
-                    await component.Channel.SendMessageAsync($"{partyClass.UserRoleString}님이 아래의 파티원을 초대하였습니다!\n" + message);
+                    await component.Channel.SendMessageAsync($"{partyClass.UserRoleString}님이 아래의 파티원을 초대하였습니다!\n" + message, allowedMentions: MentionGuard.None);
                 }
 
                 return;
@@ -242,7 +248,7 @@ public class MenuServices : BaseServices
                 }
                 
                 await component.DeleteOriginalResponseAsync();
-                await component.Channel.SendMessageAsync($"{partyClass.UserRoleString}님이 아래의 파티원을 내보냈습니다.\n" + resultString);
+                await component.Channel.SendMessageAsync($"{partyClass.UserRoleString}님이 아래의 파티원을 내보냈습니다.\n" + resultString, allowedMentions: MentionGuard.None);
 
                 return;
             case Constant.MOVE_OWNER_KEY:
@@ -282,7 +288,7 @@ public class MenuServices : BaseServices
                     _ = Task.Run(async () =>
                     {
                         var message = await component.Channel.GetMessageAsync(partyEntity.MESSAGE_KEY) as IUserMessage;
-                        await message.ReplyAsync($"**[{partyEntity.DISPLAY_NAME}]** 파티의 방장이 <@{getUser.Id}>({getUser.DisplayName})님 으로 변경되었습니다!");
+                        await message.ReplyAsync($"**[{partyEntity.DISPLAY_NAME}]** 파티의 방장이 <@{getUser.Id}>({getUser.DisplayName})님 으로 변경되었습니다!", allowedMentions: MentionGuard.ForUser(getUser.Id));
                     });
                     
                     // _ = component.FollowupAsync($"**[{partyEntity.DISPLAY_NAME}]** 파티의 방장이 <@{getUser.Id}>({getUser.DisplayName})님 으로 변경되었습니다!");

@@ -1,5 +1,4 @@
 using System.Reflection;
-using Camille.RiotGames;
 using Discord;
 using Discord.Interactions;
 using Discord.WebSocket;
