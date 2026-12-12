@@ -1,7 +1,5 @@
 using System.Collections.Concurrent;
 using System.Text;
-using Camille.Enums;
-using Camille.RiotGames;
 using Discord;
 using Discord.Interactions;
 using Discord.Rest;
@@ -187,6 +185,12 @@ public class SlashCommandServices : BaseServices
             return;
         }
 
+        if (!CooldownGuard.TryAcquire($"party-create:{command.User.Id}", TimeSpan.FromSeconds(10), out var createRemaining))
+        {
+            await command.RespondAsync($"파티 생성은 {Math.Ceiling(createRemaining.TotalSeconds)}초 후에 다시 할 수 있습니다.", ephemeral: true, allowedMentions: MentionGuard.None);
+            return;
+        }
+
         // 길드 검증(DB USE_COUNT)은 실제 생성 시점에 수행, 여기서는 권한만 선검사
         var preError = CheckChannelPermissions(guildChannel);
         if (preError is not null)
@@ -294,7 +298,7 @@ public class SlashCommandServices : BaseServices
         {
             var channel = guild.GetTextChannel(pending.ChannelId);
             if (channel is not null)
-                await channel.SendMessageAsync("🚫 이 채널을 검증할 수 없거나 제한되었습니다.");
+                await channel.SendMessageAsync("🚫 이 채널을 검증할 수 없거나 제한되었습니다.", allowedMentions: MentionGuard.None);
             return null;
         }
 
@@ -304,7 +308,7 @@ public class SlashCommandServices : BaseServices
 
         // 모달 제출 전에는 파티를 공개하지 않는다. 예전 시작시간설정 멘트 + 5분 타임아웃을 그대로 사용한다.
         // 5분 안에 모달 제출로 내용이 바뀌면 자동 삭제/만료가 취소되고, 미제출이면 메시지 삭제 + DB 만료된다.
-        var msg = await targetChannel.SendMessageAsync($"{Services.ToDiscordUserMention(pending.OwnerId)}님이 {pending.Name} 파티 설정을 하고 있습니다! 잠시만 기다려 주세요...");
+        var msg = await targetChannel.SendMessageAsync($"{Services.ToDiscordUserMention(pending.OwnerId)}님이 {pending.Name} 파티 설정을 하고 있습니다! 잠시만 기다려 주세요...", allowedMentions: MentionGuard.ForUser(pending.OwnerId));
         Services.MessageWithExpire(msg, 300, () => { _ = _partyService.ExpirePartyAsync(msg.Id); });
 
         var appointeeUserIds = await ResolveAppointeesAsync(
@@ -327,7 +331,7 @@ public class SlashCommandServices : BaseServices
         if (!await _partyService.CreatePartyAsync(party))
         {
             try { await msg.DeleteAsync(); } catch { }
-            await targetChannel.SendMessageAsync("파티 생성에 실패하였습니다.");
+            await targetChannel.SendMessageAsync("파티 생성에 실패하였습니다.", allowedMentions: MentionGuard.None);
             return null;
         }
 

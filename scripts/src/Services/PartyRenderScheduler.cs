@@ -16,14 +16,14 @@ public class PartyRenderScheduler(IServiceProvider services) : ISingleton
     private const int VerifyMs = 2500;
 
     private readonly ConcurrentDictionary<string, long> _seq = new();
-    private readonly ConcurrentDictionary<string, (bool IsAllMessage, string Message)> _latestArgs = new();
+    private readonly ConcurrentDictionary<string, (bool IsAllMessage, string Message, AllowedMentions? AllowedMentions)> _latestArgs = new();
 
-    public async Task<bool> RequestAsync(string partyKey, bool isAllMessage = false, string message = "", bool immediate = false)
+    public async Task<bool> RequestAsync(string partyKey, bool isAllMessage = false, string message = "", bool immediate = false, AllowedMentions? allowedMentions = null)
     {
         if (string.IsNullOrEmpty(partyKey)) return false;
 
         var mySeq = _seq.AddOrUpdate(partyKey, 1, (_, v) => v + 1);
-        _latestArgs[partyKey] = (isAllMessage, message);
+        _latestArgs[partyKey] = (isAllMessage, message, allowedMentions);
 
         if (!immediate)
         {
@@ -51,11 +51,11 @@ public class PartyRenderScheduler(IServiceProvider services) : ISingleton
                 return false;
             }
 
-            (bool IsAllMessage, string Message) args = (isAllMessage, message);
+            (bool IsAllMessage, string Message, AllowedMentions? AllowedMentions) args = (isAllMessage, message, allowedMentions);
             if (_latestArgs.TryGetValue(partyKey, out var latestArgs)) args = latestArgs;
 
             var writePending = HasPendingWrites(partyKey);
-            await RenderFreshAsync(partyKey, args.IsAllMessage, args.Message, hasPending: writePending);
+            await RenderFreshAsync(partyKey, args.IsAllMessage, args.Message, hasPending: writePending, allowedMentions: args.AllowedMentions);
 
             if (writePending)
                 ScheduleVerifyClear(partyKey, mySeq);
@@ -103,7 +103,7 @@ public class PartyRenderScheduler(IServiceProvider services) : ISingleton
                     if (HasPendingWrites(partyKey))
                         return;
 
-                    await RenderFreshAsync(partyKey, isAllMessage: false, message: "", hasPending: false);
+                    await RenderFreshAsync(partyKey, isAllMessage: false, message: "", hasPending: false, allowedMentions: null);
                 }
             }
             catch (Exception ex)
@@ -113,7 +113,7 @@ public class PartyRenderScheduler(IServiceProvider services) : ISingleton
         });
     }
 
-    private async Task RenderFreshAsync(string partyKey, bool isAllMessage, string message, bool hasPending = false)
+    private async Task RenderFreshAsync(string partyKey, bool isAllMessage, string message, bool hasPending = false, AllowedMentions? allowedMentions = null)
     {
         var partyService = services.GetRequiredService<PartyService>();
         var discord = services.GetRequiredService<DiscordServices>();
@@ -185,7 +185,9 @@ public class PartyRenderScheduler(IServiceProvider services) : ISingleton
 
                 if (isAllMessage)
                 {
-                    await originalMessage.ReplyAsync(message, options: options);
+                    // 파티 이름/닉네임에 든 @everyone·역할 멘션이 핑으로 나가지 않게 기본 차단하고,
+                    // 파티원 호출처럼 의도된 경우에만 호출 측이 유저 ID를 명시해 넘긴다.
+                    await originalMessage.ReplyAsync(message, allowedMentions: allowedMentions ?? MentionGuard.None, options: options);
                 }
             }
             catch (Exception ex)
@@ -197,7 +199,7 @@ public class PartyRenderScheduler(IServiceProvider services) : ISingleton
         {
             try
             {
-                await channel.SendMessageAsync($"{party.DISPLAY_NAME} 파티에 대한 원본 메세지를 찾을 수 없습니다. 파티를 해산합니다.", options: options);
+                await channel.SendMessageAsync($"{party.DISPLAY_NAME} 파티에 대한 원본 메세지를 찾을 수 없습니다. 파티를 해산합니다.", allowedMentions: MentionGuard.None, options: options);
                 await partyService.ExpirePartyAsync(party.MESSAGE_KEY);
             }
             catch (Exception ex)
