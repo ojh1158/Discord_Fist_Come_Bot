@@ -161,7 +161,7 @@ public static class PartyEmbedBuilder
         if (waiters.Count > 0)
         {
             lines.Add("====================");
-            lines.Add($"**대기열: {waiters.Count}**");
+            lines.Add($"**대기열: {waiters.Count}/{Constant.MAX_WAIT_COUNT}**");
             for (var i = 0; i < waiters.Count; i++)
             {
                 var waiter = waiters[i];
