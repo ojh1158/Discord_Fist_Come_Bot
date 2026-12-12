@@ -81,7 +81,8 @@ public class SlashCommandServices : BaseServices
                 .WithDescription($"파티를 생성합니다. 허용 인원은 {Constant.MIN_COUNT}-{Constant.MAX_COUNT} 입니다.")
                 .AddOption("이름", ApplicationCommandOptionType.String, "파티 이름", isRequired: true, minLength: 1,
                     maxLength: Constant.MAX_NAME_COUNT)
-                .AddOption("인원", ApplicationCommandOptionType.Integer, "파티 인원", isRequired: true)
+                .AddOption("인원", ApplicationCommandOptionType.Integer, "파티 인원", isRequired: true,
+                    minValue: Constant.MIN_COUNT, maxValue: Constant.MAX_COUNT)
                 .AddOption(
                     name: "내정자목록",
                     type: ApplicationCommandOptionType.String,
