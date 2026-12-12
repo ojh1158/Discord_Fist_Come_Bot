@@ -207,75 +207,10 @@ public class DiscordServices : ISingleton
         });
     }
     
-    public async Task<Embed> UpdatedEmbed(PartyEntity party)
+    public async Task<Embed[]> UpdatedEmbeds(PartyEntity party)
     {
-        var members = party.Members.Count <= party.MAX_COUNT_MEMBER ? party.Members : party.Members[..party.MAX_COUNT_MEMBER];
-        var memberList = party.Members.Count > 0
-            ? string.Join("\n", members.Select(member => $"**<@{member.USER_ID}> ({member.USER_NICKNAME})**"))
-            : "없음";
-
-        string state;
-        if (party.IS_EXPIRED)
-            state = " (만료)";
-        else if (party.IS_CLOSED)
-            state = " (일시정지)";
-        else
-            state = "";
-
-        var title = $"**{party.DISPLAY_NAME}** {state}";
-
-        var description = "";
-
-        if (party.START_DATE.HasValue)
-        {
-            description += $"**시작시간: {party.START_DATE?.ToDiscordRelativeTimestamp()} ({party.START_DATE.Value.ToKoreanDisplayString()}) **\n";
-        }
-        if (party.VOICE_CHANNEL_KEY != null)
-        {
-            description += $"**파티장소: <#{party.VOICE_CHANNEL_KEY}> **\n";
-        }
-        else
-        {
-            description += "\n";
-        }
-
-
-        description += $"** 참가자: {members.Count}/{party.MAX_COUNT_MEMBER} **\n\n{memberList}";
-
-        if (party.Members.Count > party.MAX_COUNT_MEMBER)
-        {
-            description += $"\n====================\n**대기열: {party.Members.Count - party.MAX_COUNT_MEMBER}\n**";
-
-            var array = party.Members[party.MAX_COUNT_MEMBER..];
-            for (var i = 0; i < array.Count; i++)
-            {
-                var member = array[i];
-                description += $"\n순번: {i + 1} | 닉네임: <@{member.USER_ID}> ({member.USER_NICKNAME})";
-            }
-        }
-
-        // 만료시간 추가 (강조 표시)
-
-        if (party.EXPIRE_DATE.HasValue)
-        {
-            description += $"\n\n\n**만료시간: {party.EXPIRE_DATE?.ToDiscordRelativeTimestamp()} ({party.EXPIRE_DATE.Value.ToKoreanDisplayString()})**";
-        }
-        else
-        {
-            description += $"\n\u200B";
-        }
-
-        // 대기열이 길어도 임베드 설명 4096자 제한을 넘지 않게 안전하게 절단한다.
-        if (description.Length > 4000)
-            description = description[..3950] + "\n…(길어서 일부 생략됨)";
-
-        var color = Color.Blue;
-        if (party.MAX_COUNT_MEMBER == members.Count) color = Color.Green;
-        if (party.IS_CLOSED) color = Color.Orange;
-        if (party.IS_EXPIRED) color = Color.Red;
-        
         var cacheKey = party.OWNER_KEY + "_AvatarUrl";
-        
+
         if (!CacheManager.Cache.TryGetValue(cacheKey, out string? result))
         {
             var ownerUser = await client.Rest.GetGuildAsync(party.GUILD_KEY);
@@ -288,18 +223,8 @@ public class DiscordServices : ISingleton
             result = ownerAvatarUrl;
         }
 
-
-        var updatedEmbed = new EmbedBuilder();
-        updatedEmbed
-            .WithTitle(title)
-            .WithAuthor(party.OWNER_NICKNAME ?? "알 수 없음", result) // 여기에 추가!
-            .WithDescription(description)
-            .WithColor(color)
-            .WithFooter($"버그제보(Discord): ojh1158 Version: {Constant.VERSION}")
-            .WithCurrentTimestamp();
-
-
-        return updatedEmbed.Build();
+        // 참가자/대기열이 길면 여러 임베드로 나눠 전원이 표시된다.
+        return PartyEmbedBuilder.BuildEmbeds(party, result);
     }
 
     private async Task<List<Embed>> GetDisplayEmbeds(List<PartyMemberEntity> members, ulong guildId)
@@ -386,11 +311,11 @@ public class DiscordServices : ISingleton
                 return true; // DB 업데이트는 성공했으므로 true 반환
             }
 
-            var embed = await UpdatedEmbed(party);
+            var embeds = await UpdatedEmbeds(party);
 
             await channel.ModifyMessageAsync(party.MESSAGE_KEY, msg =>
             {
-                msg.Embed = embed;
+                msg.Embeds = embeds;
                 msg.Components = null;
             });
         }

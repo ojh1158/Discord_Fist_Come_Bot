@@ -516,12 +516,12 @@ public class ButtonServices : BaseServices
 
                 party.MESSAGE_KEY = sendMessageAsync.Id;
 
-                var updatedEmbed = await Services.UpdatedEmbed(party);
+                var updatedEmbeds = await Services.UpdatedEmbeds(party);
                 var updatedComponent = Services.UpdatedComponent(party);
-                
+
                 await sendMessageAsync.ModifyAsync(m =>
                 {
-                    m.Embed = updatedEmbed;
+                    m.Embeds = updatedEmbeds;
                     m.Components = updatedComponent;
                     m.Content = "";
                 });

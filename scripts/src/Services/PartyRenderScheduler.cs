@@ -1,4 +1,6 @@
 using System.Collections.Concurrent;
+using System.Security.Cryptography;
+using System.Text;
 using Discord;
 using Discord.WebSocket;
 using DiscordBot.scripts.db.Services;
@@ -17,6 +19,8 @@ public class PartyRenderScheduler(IServiceProvider services) : ISingleton
 
     private readonly ConcurrentDictionary<string, long> _seq = new();
     private readonly ConcurrentDictionary<string, (bool IsAllMessage, string Message, AllowedMentions? AllowedMentions)> _latestArgs = new();
+    // 마지막으로 실제 수정한 렌더 내용의 지문. 검증 렌더가 동일하면 메시지 수정을 생략한다.
+    private readonly ConcurrentDictionary<string, string> _lastFingerprint = new();
 
     public async Task<bool> RequestAsync(string partyKey, bool isAllMessage = false, string message = "", bool immediate = false, AllowedMentions? allowedMentions = null)
     {
@@ -57,8 +61,10 @@ public class PartyRenderScheduler(IServiceProvider services) : ISingleton
             var writePending = HasPendingWrites(partyKey);
             await RenderFreshAsync(partyKey, args.IsAllMessage, args.Message, hasPending: writePending, allowedMentions: args.AllowedMentions);
 
-            if (writePending)
-                ScheduleVerifyClear(partyKey, mySeq);
+            // 렌더 시점에 배치 동료들의 쓰기가 아직 끝나지 않았을 수 있으므로,
+            // 대기 여부와 무관하게 항상 검증 렌더를 예약해 최종 상태를 한 번 더 그린다.
+            // 내용이 같으면 지문 비교로 메시지 수정을 생략한다.
+            ScheduleVerify(partyKey, mySeq);
 
             return true;
         }
@@ -81,7 +87,7 @@ public class PartyRenderScheduler(IServiceProvider services) : ISingleton
         }
     }
 
-    private void ScheduleVerifyClear(string partyKey, long mySeq)
+    private void ScheduleVerify(string partyKey, long mySeq)
     {
         _ = Task.Run(async () =>
         {
@@ -92,18 +98,18 @@ public class PartyRenderScheduler(IServiceProvider services) : ISingleton
                 if (_seq.TryGetValue(partyKey, out var latest) && latest != mySeq)
                     return;
 
-                if (HasPendingWrites(partyKey))
-                    return;
-
                 using (await PartyLocks.AcquireAsync(RenderLockKey(partyKey)))
                 {
                     if (_seq.TryGetValue(partyKey, out var latestUnderLock) && latestUnderLock != mySeq)
                         return;
 
-                    if (HasPendingWrites(partyKey))
-                        return;
+                    var writePending = HasPendingWrites(partyKey);
+                    await RenderFreshAsync(partyKey, isAllMessage: false, message: "", hasPending: writePending, allowedMentions: null);
 
-                    await RenderFreshAsync(partyKey, isAllMessage: false, message: "", hasPending: false, allowedMentions: null);
+                    // 검증 시점에도 쓰기가 남아 있으면 한 번 더 예약한다.
+                    // 단, 그 쓰기들의 렌더 요청이 seq를 올리면 이 예약은 자연히 취소된다.
+                    if (writePending)
+                        ScheduleVerify(partyKey, mySeq);
                 }
             }
             catch (Exception ex)
@@ -126,7 +132,7 @@ public class PartyRenderScheduler(IServiceProvider services) : ISingleton
             return;
         }
 
-        var embed = await discord.UpdatedEmbed(party);
+        var partyEmbeds = await discord.UpdatedEmbeds(party);
         var component = discord.UpdatedComponent(party);
 
         Embed[] embeds;
@@ -135,11 +141,14 @@ public class PartyRenderScheduler(IServiceProvider services) : ISingleton
             var waitingBuilder = new EmbedBuilder();
             waitingBuilder.WithColor(Color.Red);
             waitingBuilder.WithDescription($"작업이 남아있습니다... 처리 중입니다 {Emoji.Processing}");
-            embeds = [embed, waitingBuilder.Build()];
+            // 임베드 최대 10개 제한: 파티 임베드가 이미 10개면 대기 임베드를 붙이지 않는다.
+            embeds = partyEmbeds.Length < PartyEmbedBuilder.MaxEmbedCount
+                ? [.. partyEmbeds, waitingBuilder.Build()]
+                : partyEmbeds;
         }
         else
         {
-            embeds = [embed];
+            embeds = partyEmbeds;
         }
 
         var options = new RequestOptions
@@ -176,12 +185,24 @@ public class PartyRenderScheduler(IServiceProvider services) : ISingleton
         {
             try
             {
-                await originalMessage.ModifyAsync(msg =>
+                var fingerprint = ComputeFingerprint(party.CHANNEL_KEY, party.MESSAGE_KEY, embeds, component);
+                var unchanged = _lastFingerprint.TryGetValue(partyKey, out var lastFingerprint)
+                    && lastFingerprint == fingerprint;
+
+                if (!unchanged)
                 {
-                    msg.Content = null;
-                    msg.Embeds = embeds;
-                    msg.Components = component;
-                }, options);
+                    await originalMessage.ModifyAsync(msg =>
+                    {
+                        msg.Content = null;
+                        msg.Embeds = embeds;
+                        msg.Components = component;
+                    }, options);
+                    _lastFingerprint[partyKey] = fingerprint;
+                }
+                else
+                {
+                    Log.Debug("[Render] unchanged, skip modify party={partyKey}", partyKey);
+                }
 
                 if (isAllMessage)
                 {
@@ -205,6 +226,45 @@ public class PartyRenderScheduler(IServiceProvider services) : ISingleton
             catch (Exception ex)
             {
                 Log.Error(ex, "[Render] 해산 메시지 실패 party={partyKey}", partyKey);
+            }
+        }
+    }
+
+    private static string ComputeFingerprint(ulong channelKey, ulong messageKey, Embed[] embeds, MessageComponent component)
+    {
+        var sb = new StringBuilder();
+        sb.Append(channelKey).Append('/').Append(messageKey);
+        foreach (var embed in embeds)
+        {
+            // 타임스탬프는 렌더마다 달라지므로 지문에서 제외한다.
+            sb.Append('\n').Append(embed.Title)
+              .Append('\n').Append(embed.Description)
+              .Append('\n').Append(embed.Author?.Name)
+              .Append('\n').Append(embed.Footer?.Text)
+              .Append('\n').Append(embed.Color?.RawValue);
+        }
+        AppendComponent(sb, component.Components);
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(sb.ToString())));
+    }
+
+    private static void AppendComponent(StringBuilder sb, IReadOnlyCollection<IMessageComponent> components)
+    {
+        foreach (var component in components)
+        {
+            switch (component)
+            {
+                case ActionRowComponent row:
+                    AppendComponent(sb, row.Components);
+                    break;
+                case ButtonComponent button:
+                    sb.Append('\n').Append(button.CustomId)
+                      .Append('|').Append(button.Label)
+                      .Append('|').Append(button.Style)
+                      .Append('|').Append(button.IsDisabled);
+                    break;
+                default:
+                    sb.Append('\n').Append(component.Type);
+                    break;
             }
         }
     }
